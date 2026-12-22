@@ -63,6 +63,11 @@ versions may include breaking changes).
 - **Ruby analysis cache migration** - parser and resolver upgrades now refresh an
   unchanged Ruby repository on its next index, without requiring a source edit.
 
+### Fixed
+
+- **OSV-Scanner workflow** - upgraded reusable workflows from `v2.3.8` to `v2.8.1` with explicit `export-results: false` so full JSON results are no longer exported as job outputs (fixes `Job outputs exceed 1,048,576 bytes` on PRs), and scans that fail without writing results now fail closed.
+- **Rails oracle fixture security bump** - bumped pinned Rails fixture from `8.0.5.1` to `8.0.5.2` and refreshed transitive gems (`rack`, `nokogiri`, `rails-html-sanitizer`, `crass`, `websocket-driver`, etc.) to clear OSV advisories failing the full scan on `main`.
+
 ### Planned
 
 - `HTTP_CALLS` (client call-site to route) and a committable `graph.db.zst` team
