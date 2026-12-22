@@ -15,6 +15,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -49,14 +50,30 @@ func CallEdgesContext(ctx context.Context, project, root string, known func(qn s
 	return CallEdgesWithEnvironmentContext(ctx, project, root, known, nil)
 }
 
+// Result is the outcome of one Go resolver load: the CALLS edges plus the
+// repository-relative Go files the loader actually compiled (no second load).
+type Result struct {
+	Edges       []graph.Edge
+	LoadedFiles []string
+}
+
 // CallEdgesWithEnvironmentContext uses the observed build environment instead
 // of re-reading mutable process defaults after the snapshot handoff.
-func CallEdgesWithEnvironmentContext(ctx context.Context, project, root string, known func(qn string) bool, environment []string) (edges []graph.Edge, err error) {
+func CallEdgesWithEnvironmentContext(ctx context.Context, project, root string, known func(qn string) bool, environment []string) ([]graph.Edge, error) {
+	res, err := ResolveWithEnvironmentContext(ctx, project, root, known, environment)
+	return res.Edges, err
+}
+
+// ResolveWithEnvironmentContext is the detailed form of
+// CallEdgesWithEnvironmentContext. It returns the same CALLS edges plus the
+// repository-relative Go files that were actually loaded/compiled by the one
+// packages.Load call, so callers can report coverage without a second load.
+func ResolveWithEnvironmentContext(ctx context.Context, project, root string, known func(qn string) bool, environment []string) (result Result, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	// Defense in depth: the call-graph build avoids prog.RuntimeTypes() (the known
 	// generics panic — see safeAllFunctions), but recover anyway so any other
@@ -65,7 +82,7 @@ func CallEdgesWithEnvironmentContext(ctx context.Context, project, root string, 
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("codegraph: go call graph panic in %s: %v", root, r)
-			edges = nil
+			result = Result{}
 			err = fmt.Errorf("go call graph: %v", r)
 		}
 	}()
@@ -77,21 +94,22 @@ func CallEdgesWithEnvironmentContext(ctx context.Context, project, root string, 
 	cfg := &packages.Config{Context: ctx, Mode: packages.LoadAllSyntax | packages.NeedEmbedFiles, Tests: true, Dir: root, Env: environment}
 	pkgs, loadErr := packages.Load(cfg, loadPatterns(root)...)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if loadErr != nil {
-		return nil, loadErr
+		return Result{}, loadErr
 	}
 	if err := packageLoadErrors(pkgs); err != nil {
-		return nil, err
+		return Result{}, err
 	}
+	loadedFiles := loadedGoFiles(pkgs, root)
 	prog, _ := ssautil.AllPackages(pkgs, ssa.InstantiateGenerics)
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	prog.Build()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	// VTA refines a CHA seed using the concrete types each variable can hold — far
 	// fewer false interface-dispatch edges than CHA alone, and no main needed. We use
@@ -104,13 +122,14 @@ func CallEdgesWithEnvironmentContext(ctx context.Context, project, root string, 
 	fns := safeAllFunctions(prog)
 	cg := vta.CallGraph(fns, chaCallGraph(fns))
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 
+	var edges []graph.Edge
 	seen := make(map[string]bool)
 	for fn, node := range cg.Nodes {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return Result{}, err
 		}
 		// Credit a call to the named function that lexically contains it: a call
 		// written inside a function literal (cobra's Run: func(){...}) lives in an
@@ -139,7 +158,60 @@ func CallEdgesWithEnvironmentContext(ctx context.Context, project, root string, 
 			})
 		}
 	}
-	return edges, nil
+	return Result{Edges: edges, LoadedFiles: loadedFiles}, nil
+}
+
+// loadedGoFiles collects the repository-relative Go files actually analysed by
+// the loader from the packages already returned by packages.Load. GoFiles is
+// needed because CompiledGoFiles may contain generated cgo files instead of the
+// original import "C" source; CompiledGoFiles covers the type-checked set and
+// test variants. Files outside the repository root (generated cgo cache files,
+// stdlib, dependencies) and files rejected by build tags/GOOS or unloaded nested
+// modules (which are absent from these fields) are not reported.
+func loadedGoFiles(pkgs []*packages.Package, root string) []string {
+	roots := []string{root}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
+		roots = append(roots, resolved)
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(file string) {
+		if file == "" {
+			return
+		}
+		candidates := []string{file}
+		if resolved, err := filepath.EvalSymlinks(file); err == nil && resolved != file {
+			candidates = append(candidates, resolved)
+		}
+		for _, candidate := range candidates {
+			for _, candidateRoot := range roots {
+				rel, err := filepath.Rel(candidateRoot, candidate)
+				if err != nil {
+					continue
+				}
+				rel = filepath.ToSlash(rel)
+				if rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) || strings.ToLower(filepath.Ext(rel)) != ".go" {
+					continue
+				}
+				if seen[rel] {
+					return
+				}
+				seen[rel] = true
+				out = append(out, rel)
+				return
+			}
+		}
+	}
+	for _, pkg := range pkgs {
+		for _, file := range pkg.GoFiles {
+			add(file)
+		}
+		for _, file := range pkg.CompiledGoFiles {
+			add(file)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // loadPatterns returns the go/packages patterns for root. A go.work workspace is

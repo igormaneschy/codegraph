@@ -19,10 +19,10 @@ func TestRunAtomic_DegradedRefreshRetriesAndRestoresEveryResolverScope(t *testin
 	original := goCallEdges
 	t.Cleanup(func() { goCallEdges = original })
 	available, invocations := false, 0
-	goCallEdges = func(ctx context.Context, project, resolverRoot string, accept func(string) bool, environment []string) ([]graph.Edge, error) {
+	goCallEdges = func(ctx context.Context, project, resolverRoot string, accept func(string) bool, environment []string) (goCallResolution, error) {
 		invocations++
 		if !available {
-			return nil, errors.New("resolver temporarily unavailable")
+			return goCallResolution{}, errors.New("resolver temporarily unavailable")
 		}
 		return original(ctx, project, resolverRoot, accept, environment)
 	}

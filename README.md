@@ -105,8 +105,31 @@ Scoped deliberately to a few stacks done well, not 158 done shallowly.
 | **Ruby** | tree-sitter | `ruby-static`: only absolute-constant singleton calls, tags `resolver=ruby-static`, `confidence=high` | Rails `Route` nodes + `HANDLES`; literal `require_relative`/autoload-proven `require` → `IMPORTS` |
 | **Python** | tree-sitter | — (structural only; an optional `scip-python` resolver stays gated on owner dogfooding) | `IMPORTS` for repo-local, module-level imports; pytest `test_*.py` flagged as test files |
 
+**Call coverage limits** (persisted per language in the graph manifest and surfaced
+by `status`, `stats`, `index`, `get_architecture`, query notices and `dead_code`):
+
+- **Go** — complete when the module loader compiles every discovered Go file with
+  callable definitions; files in nested modules or excluded by build tags/GOOS are
+  reported as uncovered.
+- **TypeScript / TSX / JS** — complete only when every callable file appears in a
+  `tsconfig.json` scope's SCIP documents. A restricted `include` (for example
+  `include: ["index.ts"]`) still needs adjusting — codegraph reports the gap but
+  does not rewrite configs. No `tsconfig.json` (including `jsconfig.json`-only
+  repos) means no TS/JS `CALLS` resolver ran.
+- **Ruby** — partial by design: only the static `::Const.method` subset resolves.
+- **Python** — none: structural indexing only (no `CALLS` resolver).
+
+`dead_code` excludes definitions in uncovered TS/JS/Go files and all Python
+definitions, and warns that a remaining candidate can still be called from an
+uncovered file or, for Ruby, outside the static subset. A fully covered repo adds
+no extra query text.
+
 Generated/built code committed to a repo (vendored module caches, minified bundles,
 Prisma clients) is kept out via `.gitignore` (honored automatically) and `.cbmignore`.
+Ignore files are read from the repository **root only** (nested `.gitignore` files
+are not read), support comments, blank lines, directory/name patterns, globs and
+root-anchored paths, and do **not** support `!` negation (lines starting with `!`
+are ignored).
 
 ## What the agent gets (MCP tools)
 

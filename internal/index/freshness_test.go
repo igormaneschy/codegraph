@@ -729,8 +729,8 @@ func TestManifest_RejectsHealthyFailedResolverAndRetriesDegradedStatus(t *testin
 	dbPath := filepath.Join(t.TempDir(), "graph.db")
 	oldResolver := goCallEdges
 	t.Cleanup(func() { goCallEdges = oldResolver })
-	goCallEdges = func(context.Context, string, string, func(string) bool, []string) ([]graph.Edge, error) {
-		return nil, errors.New("Go resolver unavailable")
+	goCallEdges = func(context.Context, string, string, func(string) bool, []string) (goCallResolution, error) {
+		return goCallResolution{}, errors.New("Go resolver unavailable")
 	}
 	res, err := RunAtomic(dbPath, root)
 	if err != nil {
@@ -990,8 +990,8 @@ func TestRunAtomic_ResolverFailurePreservesExistingGraphAndReportsStale(t *testi
 	writeFreshnessFile(t, root, "main.go", "package main\n\nfunc newSymbol() {}\n")
 	oldResolver := goCallEdges
 	t.Cleanup(func() { goCallEdges = oldResolver })
-	goCallEdges = func(context.Context, string, string, func(string) bool, []string) ([]graph.Edge, error) {
-		return nil, errors.New("go resolver unavailable")
+	goCallEdges = func(context.Context, string, string, func(string) bool, []string) (goCallResolution, error) {
+		return goCallResolution{}, errors.New("go resolver unavailable")
 	}
 	res, err := RunAtomic(dbPath, root)
 	if err == nil {
@@ -1074,8 +1074,8 @@ func TestRunAtomic_FirstResolverFailureCommitsExplicitStructuralDegradedGraph(t 
 	dbPath := filepath.Join(t.TempDir(), "graph.db")
 	oldResolver := goCallEdges
 	t.Cleanup(func() { goCallEdges = oldResolver })
-	goCallEdges = func(context.Context, string, string, func(string) bool, []string) ([]graph.Edge, error) {
-		return nil, errors.New("go resolver unavailable")
+	goCallEdges = func(context.Context, string, string, func(string) bool, []string) (goCallResolution, error) {
+		return goCallResolution{}, errors.New("go resolver unavailable")
 	}
 	res, err := RunAtomic(dbPath, root)
 	if err != nil {
@@ -1316,8 +1316,8 @@ func TestRunAtomic_RubyAnalysisFreshnessMissDoesNotReuseOldCallEdges(t *testing.
 
 	oldResolver := goCallEdges
 	t.Cleanup(func() { goCallEdges = oldResolver })
-	goCallEdges = func(context.Context, string, string, func(string) bool, []string) ([]graph.Edge, error) {
-		return nil, nil
+	goCallEdges = func(context.Context, string, string, func(string) bool, []string) (goCallResolution, error) {
+		return goCallResolution{}, nil
 	}
 	if _, err := RunAtomic(dbPath, root); err != nil {
 		t.Fatalf("initial index: %v", err)
@@ -1391,7 +1391,7 @@ func TestResolverProducersCheckApplicabilityBeforeReuse(t *testing.T) {
 	defer store.Close()
 	enc := scip.BuildEnclosingFromSpans(nil)
 
-	goEdges, goScope, err := resolveGoCalls(context.Background(), "project", root,
+	goEdges, _, goScope, err := resolveGoCalls(context.Background(), "project", root,
 		[]SourceFile{{Lang: LangTS}}, enc, map[string]bool{"go": false})
 	if err != nil {
 		t.Fatal(err)
@@ -1409,7 +1409,7 @@ func TestResolverProducersCheckApplicabilityBeforeReuse(t *testing.T) {
 	}
 
 	writeFreshnessFile(t, root, "main.go", "package main\nfunc main() {}\n")
-	goEdges, goScope, err = resolveGoCalls(context.Background(), "project", root,
+	goEdges, _, goScope, err = resolveGoCalls(context.Background(), "project", root,
 		[]SourceFile{{AbsPath: filepath.Join(root, "main.go"), RelPath: "main.go", Lang: LangGo}}, enc,
 		map[string]bool{"go": false})
 	if err != nil {
@@ -1419,7 +1419,7 @@ func TestResolverProducersCheckApplicabilityBeforeReuse(t *testing.T) {
 		t.Fatalf("Go source without module config produced resolver scope: edges=%v scope=%+v", goEdges, goScope)
 	}
 	writeFreshnessFile(t, root, "go.mod", "module example.test/applicability\ngo 1.26\n")
-	goEdges, goScope, err = resolveGoCalls(context.Background(), "project", root,
+	goEdges, _, goScope, err = resolveGoCalls(context.Background(), "project", root,
 		[]SourceFile{{AbsPath: filepath.Join(root, "main.go"), RelPath: "main.go", Lang: LangGo}}, enc,
 		map[string]bool{"go": false})
 	if err != nil {

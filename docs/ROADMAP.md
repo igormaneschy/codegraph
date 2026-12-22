@@ -32,6 +32,11 @@ not a prerequisite for personal use. Existing Linux CI stays in place.
   inputs are certified — unchanged refresh 19.3–19.8 s / ~2.7 GiB → 7.0–7.1 s /
   ~68 MB no-op with an identical graph; the dependency module-list probe no
   longer blocks offline repositories. See VALIDATION_GO_EMBED_CERTIFICATION.md.
+- [x] Call coverage trust notices: persisted per-language coverage (manifest v4)
+  in status/stats/index, one-line query notices for callers/callees/neighbors,
+  dead_code exclusion of uncovered TS/JS/Go and Python definitions, and outdated
+  manifest/binary identity warnings. Restricted tsconfig includes are reported
+  (still require adjusting), never auto-recovered.
 - **Outside current milestones:** Windows runtime/native tests and Linux/Windows
   benchmark matrices. Revisit if actual usage changes, not to complete checklists.
 

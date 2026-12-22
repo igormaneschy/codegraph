@@ -28,13 +28,30 @@ type ScipReport struct {
 	EdgesKept    int
 	EdgesDropped int
 	Scopes       []ResolverScopeStatus
+	// Documents lists repository-relative SCIP document paths emitted by the
+	// scopes that actually ran in this pass. Reused scopes contribute no
+	// documents; coverage carries their prior verdict forward.
+	Documents []string
+}
+
+// goCallResolution carries the resolver seam's edges plus the repository-relative
+// Go files the loader compiled (coverage policy stays in internal/index).
+type goCallResolution struct {
+	Edges       []graph.Edge
+	LoadedFiles []string
 }
 
 // Resolver hooks keep failure-path tests deterministic without weakening the
 // production resolver boundary. The defaults are the real batch resolvers.
 var (
 	scipRunAndRead = scip.RunAndReadWithEnvironmentContext
-	goCallEdges    = gocalls.CallEdgesWithEnvironmentContext
+	goCallEdges    = func(ctx context.Context, project, root string, known func(string) bool, environment []string) (goCallResolution, error) {
+		res, err := gocalls.ResolveWithEnvironmentContext(ctx, project, root, known, environment)
+		if err != nil {
+			return goCallResolution{}, err
+		}
+		return goCallResolution{Edges: res.Edges, LoadedFiles: res.LoadedFiles}, nil
+	}
 )
 
 // runSCIPInvocation gives every resolver call a private, random artifact
@@ -157,6 +174,7 @@ func resolveTSCallsWithDirs(ctx context.Context, store *graph.Store, project, ro
 		rep.ScopesRun++
 		scopeStatus.Succeeded = true
 		rep.Scopes = append(rep.Scopes, scopeStatus)
+		rep.Documents = append(rep.Documents, scip.DocumentPaths(idx, dir)...)
 		scopeEdges := scip.CallEdges(idx, project, dir, enc)
 		kept, dropped, err := store.InsertEdges(scopeEdges)
 		if err != nil {
@@ -177,30 +195,30 @@ func resolveTSCallsWithDirs(ctx context.Context, store *graph.Store, project, ro
 // can observe ctx before and after SSA/VTA, but x/tools' prog.Build is explicitly
 // non-interruptible; the synchronous pipeline keeps Engine/store ownership until
 // this call returns instead of detaching work during MCP shutdown.
-func resolveGoCalls(ctx context.Context, project, root string, files []SourceFile, enc scip.Enclosing, changed map[string]bool) (edges []graph.Edge, scope ResolverScopeStatus, err error) {
+func resolveGoCalls(ctx context.Context, project, root string, files []SourceFile, enc scip.Enclosing, changed map[string]bool) (edges []graph.Edge, loaded []string, scope ResolverScopeStatus, err error) {
 	ctx = nonNilContext(ctx)
 	scopeStatus := ResolverScopeStatus{Resolver: "go-vta", Scope: "go"}
 	if err := ctx.Err(); err != nil {
-		return nil, scopeStatus, err
+		return nil, nil, scopeStatus, err
 	}
 	// Applicability is established before any reuse decision. A changed map can
 	// contain a stale "go=false" entry from a prior repository shape; reporting
 	// Reused for a source-only or source-without-module repository would create an
 	// unexpected production scope that ValidateExpected must never have to hide.
 	if !hasGo(files) || !hasGoResolverConfig(root) {
-		return nil, ResolverScopeStatus{}, nil
+		return nil, nil, ResolverScopeStatus{}, nil
 	}
 	if changed != nil && !changed["go"] {
 		scopeStatus.Reused = true
-		return nil, scopeStatus, nil
+		return nil, nil, scopeStatus, nil
 	}
 	scan, err := scanRepositoryContext(ctx, root)
 	if err != nil {
-		return nil, scopeStatus, err
+		return nil, nil, scopeStatus, err
 	}
 	resolverRoot, verify, cleanup, err := resolverSnapshotForScan(ctx, scan)
 	if err != nil {
-		return nil, scopeStatus, err
+		return nil, nil, scopeStatus, err
 	}
 	if cleanup != nil {
 		defer func() {
@@ -211,54 +229,54 @@ func resolveGoCalls(ctx context.Context, project, root string, files []SourceFil
 	}
 	if verify != nil {
 		if verifyErr := verify(); verifyErr != nil {
-			return nil, scopeStatus, fmt.Errorf("verify resolver snapshot before Go resolver: %w", verifyErr)
+			return nil, nil, scopeStatus, fmt.Errorf("verify resolver snapshot before Go resolver: %w", verifyErr)
 		}
 	}
 	return resolveGoCallsAtRoot(ctx, project, resolverRoot, verify, files, enc, changed, goEnvironmentForRoot(scan.goEnvironment, root, resolverRoot))
 }
 
-func resolveGoCallsAtRoot(ctx context.Context, project, root string, verify func() error, files []SourceFile, enc scip.Enclosing, changed map[string]bool, environment []string) ([]graph.Edge, ResolverScopeStatus, error) {
+func resolveGoCallsAtRoot(ctx context.Context, project, root string, verify func() error, files []SourceFile, enc scip.Enclosing, changed map[string]bool, environment []string) ([]graph.Edge, []string, ResolverScopeStatus, error) {
 	ctx = nonNilContext(ctx)
 	scopeStatus := ResolverScopeStatus{Resolver: "go-vta", Scope: "go"}
 	if err := ctx.Err(); err != nil {
-		return nil, scopeStatus, err
+		return nil, nil, scopeStatus, err
 	}
 	if verify != nil {
 		if err := verify(); err != nil {
-			return nil, scopeStatus, fmt.Errorf("verify resolver snapshot before Go applicability: %w", err)
+			return nil, nil, scopeStatus, fmt.Errorf("verify resolver snapshot before Go applicability: %w", err)
 		}
 	}
 	if !hasGo(files) || !hasGoResolverConfigAtRoot(root) {
-		return nil, ResolverScopeStatus{}, nil
+		return nil, nil, ResolverScopeStatus{}, nil
 	}
 	if changed != nil && !changed["go"] {
 		scopeStatus.Reused = true
-		return nil, scopeStatus, nil
+		return nil, nil, scopeStatus, nil
 	}
 	if verify != nil {
 		if err := verify(); err != nil {
-			return nil, scopeStatus, fmt.Errorf("verify resolver snapshot before Go resolver: %w", err)
+			return nil, nil, scopeStatus, fmt.Errorf("verify resolver snapshot before Go resolver: %w", err)
 		}
 	}
 	scopeStatus.Attempted = true
-	edges, err := goCallEdges(ctx, project, root, enc.Has, environment)
+	res, err := goCallEdges(ctx, project, root, enc.Has, environment)
 	memory.Gate()
 	if verify != nil {
 		if verifyErr := verify(); verifyErr != nil {
-			return nil, scopeStatus, fmt.Errorf("verify resolver snapshot after Go resolver: %w", verifyErr)
+			return nil, nil, scopeStatus, fmt.Errorf("verify resolver snapshot after Go resolver: %w", verifyErr)
 		}
 	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
-			return nil, scopeStatus, err
+			return nil, nil, scopeStatus, err
 		}
 		scopeStatus.Failed = true
 		scopeStatus.Error = err.Error()
 		log.Printf("codegraph: go calls skipped: %v", err)
-		return nil, scopeStatus, nil
+		return nil, nil, scopeStatus, nil
 	}
 	scopeStatus.Succeeded = true
-	return edges, scopeStatus, nil
+	return res.Edges, res.LoadedFiles, scopeStatus, nil
 }
 
 func hasGo(files []SourceFile) bool {

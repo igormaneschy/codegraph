@@ -1,6 +1,8 @@
 package scip
 
 import (
+	"path"
+	"sort"
 	"strings"
 
 	scippb "github.com/scip-code/scip/bindings/go/scip"
@@ -60,6 +62,31 @@ func CallEdges(index *scippb.Index, project, pathPrefix string, enc Enclosing) [
 		}
 	}
 	return edges
+}
+
+// DocumentPaths returns the repository-relative paths of documents present in
+// the SCIP index for the given scope directory prefix, sorted and deduplicated.
+// The coverage policy (which files count as uncovered) stays in internal/index.
+func DocumentPaths(index *scippb.Index, pathPrefix string) []string {
+	if index == nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, doc := range index.GetDocuments() {
+		rel := strings.ReplaceAll(doc.GetRelativePath(), "\\", "/")
+		joined := path.Clean(joinPath(pathPrefix, rel))
+		if joined == "." || joined == "" || joined == ".." || strings.HasPrefix(joined, "../") || strings.HasPrefix(joined, "/") {
+			continue
+		}
+		if seen[joined] {
+			continue
+		}
+		seen[joined] = true
+		out = append(out, joined)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // invocable reports whether a symbol is a function/method (callable), filtering

@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/Lordymine/codegraph/internal/graph"
 )
 
 func TestGoEnvironment_TagChangeInvalidatesNoOpAndMatchesRebuild(t *testing.T) {
@@ -55,7 +53,7 @@ func TestGoEnvironment_FrozenValuesSurviveLateProcessMutation(t *testing.T) {
 	root := writeGoBuildTagFixture(t)
 	original := goCallEdges
 	t.Cleanup(func() { goCallEdges = original })
-	goCallEdges = func(ctx context.Context, project, root string, known func(string) bool, environment []string) ([]graph.Edge, error) {
+	goCallEdges = func(ctx context.Context, project, root string, known func(string) bool, environment []string) (goCallResolution, error) {
 		t.Setenv("GOFLAGS", "-tags=alternate")
 		return original(ctx, project, root, known, environment)
 	}
@@ -123,9 +121,9 @@ func TestGoEnvironment_UnobservedExternalDependenciesCannotCertifyReuse(t *testi
 	original := goCallEdges
 	t.Cleanup(func() { goCallEdges = original })
 	invocations := 0
-	goCallEdges = func(context.Context, string, string, func(string) bool, []string) ([]graph.Edge, error) {
+	goCallEdges = func(context.Context, string, string, func(string) bool, []string) (goCallResolution, error) {
 		invocations++
-		return nil, nil
+		return goCallResolution{}, nil
 	}
 	dbPath := filepath.Join(securityPhysicalTempDir(t), "graph.db")
 	for round := 1; round <= 2; round++ {

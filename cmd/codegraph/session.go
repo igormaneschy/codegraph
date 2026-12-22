@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lordymine/codegraph/internal/buildinfo"
 	"github.com/Lordymine/codegraph/internal/index"
 	"github.com/Lordymine/codegraph/internal/mcp"
 	"github.com/Lordymine/codegraph/internal/query"
@@ -44,8 +45,10 @@ type mcpSession struct {
 	notice       string // served with answers (stale context) or as the rejection reason
 	generation   string // manifest digest served; "" = none yet
 	similar      similar.Coverage
+	coverage     index.CallCoverage
 	servedStatus index.IndexStatus
 	manifestErr  error
+	compat       index.ManifestCompatibility
 	serving      bool // engine currently queryable
 	everServed   bool // a graph was served at least once (drives unavailable vs failed)
 
@@ -212,6 +215,10 @@ func (s *mcpSession) statusText() string {
 	defer s.mu.Unlock()
 	var b strings.Builder
 	fmt.Fprintf(&b, "state=%s\ngeneration=%s\n", s.state, shortDigest(s.generation))
+	fmt.Fprintf(&b, "%s\n", buildinfo.Read().IdentityLine())
+	if s.compat.Notice != "" {
+		fmt.Fprintf(&b, "manifest=%s: %s\n", s.compat.Status, s.compat.Notice)
+	}
 	if s.hasResult {
 		fmt.Fprintf(&b, "files=%d nodes=%d edges=%d reused=%v\n",
 			s.lastResult.Files, s.lastResult.Nodes, s.lastResult.EdgesKept, s.lastResult.Reused)
@@ -238,6 +245,11 @@ func (s *mcpSession) statusText() string {
 			" edges=" + strconv.Itoa(cov.EdgesEmitted)
 	}
 	fmt.Fprintf(&b, "%s\n", similarLine)
+	if s.generation != "" {
+		for _, line := range s.coverage.StatusLines() {
+			fmt.Fprintf(&b, "%s\n", line)
+		}
+	}
 	if diskErr == nil && diskGen != "" && s.generation != "" && diskGen != s.generation && !s.inFlight {
 		fmt.Fprintf(&b, "lag=disk holds newer generation %s; call refresh to converge\n", shortDigest(diskGen))
 	}
@@ -385,6 +397,7 @@ func (s *mcpSession) finishLocked() {
 func (s *mcpSession) captureServedManifestLocked() {
 	manifest, err := s.eng.Manifest()
 	s.manifestErr = err
+	s.compat = s.eng.ManifestCompatibility()
 	if err != nil {
 		s.generation = ""
 		s.servedStatus = index.StatusDegraded
@@ -392,6 +405,7 @@ func (s *mcpSession) captureServedManifestLocked() {
 	}
 	s.generation = manifest.GraphContentDigest
 	s.similar = manifest.Similar
+	s.coverage = manifest.Coverage
 	s.servedStatus = manifest.Status
 }
 

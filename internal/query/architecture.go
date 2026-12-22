@@ -28,6 +28,7 @@ type Architecture struct {
 	Packages           []PackageStat
 	ComplexityHotspots []Hot
 	CallHubs           []Hot
+	CoverageNotice     string
 }
 
 // Architecture aggregates the graph into a one-shot repo overview: languages, node/
@@ -98,6 +99,7 @@ func (e *Engine) computeArchitecture(topN int) (Architecture, error) {
 	for _, h := range hubs {
 		a.CallHubs = append(a.CallHubs, Hot{Ref: refOf(h.Node), Metric: h.Callers})
 	}
+	a.CoverageNotice = e.architectureCoverageNotice()
 	return a, nil
 }
 
@@ -143,6 +145,9 @@ func intProp(props map[string]any, key string) int {
 func RenderArchitecture(a Architecture) string {
 	var b strings.Builder
 	b.WriteString("languages: " + renderCounts(a.Languages) + "\n")
+	if a.CoverageNotice != "" {
+		b.WriteString(a.CoverageNotice + "\n")
+	}
 	b.WriteString("nodes: " + renderCounts(a.NodeCounts) + "\n")
 	b.WriteString("edges: " + renderCounts(a.EdgeCounts) + "\n")
 	if len(a.Packages) > 0 {

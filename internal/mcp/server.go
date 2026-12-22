@@ -14,6 +14,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/Lordymine/codegraph/internal/buildinfo"
 	"github.com/Lordymine/codegraph/internal/index"
 	"github.com/Lordymine/codegraph/internal/query"
 )
@@ -199,7 +200,7 @@ func (s *Server) initializeResult(params json.RawMessage) map[string]any {
 	return map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
-		"serverInfo":      map[string]any{"name": "codegraph", "version": "0.0.1"},
+		"serverInfo":      map[string]any{"name": "codegraph", "version": buildinfo.Version()},
 	}
 }
 
@@ -295,7 +296,11 @@ func (s *Server) callTool(req rpcRequest, notification bool) error {
 		if err != nil {
 			return "", err
 		}
-		return p.WireText(), nil
+		text := p.WireText()
+		if p.Notice != "" {
+			text = p.Notice + "\n\n" + text
+		}
+		return text, nil
 	}
 	switch p.Name {
 	case "search":
@@ -307,14 +312,7 @@ func (s *Server) callTool(req rpcRequest, notification bool) error {
 	case "neighbors":
 		text, err = pageText(s.eng.NeighborsPage(args.QualifiedName, args.Limit, args.Cursor))
 	case "similar":
-		var page query.RefPage
-		page, err = s.eng.SimilarPage(args.QualifiedName, args.Limit, args.Cursor)
-		if err == nil {
-			text = page.WireText()
-			if page.Notice != "" {
-				text = page.Notice + "\n\n" + text
-			}
-		}
+		text, err = pageText(s.eng.SimilarPage(args.QualifiedName, args.Limit, args.Cursor))
 	case "dead_code":
 		text, err = pageText(s.eng.DeadCodePage(args.Limit, args.Cursor))
 	case "get_architecture":
@@ -332,8 +330,18 @@ func (s *Server) callTool(req rpcRequest, notification bool) error {
 	case "detect_changes":
 		ch, derr := s.eng.DetectChanges()
 		if err = derr; err == nil {
-			if text = ch.Summary(); text == "" {
-				text = "no source or recorded-config changes since the last index (environment identity is not compared; run index to verify)"
+			summary := ch.Summary()
+			if summary == "" {
+				if ch.ManifestNotice != "" {
+					text = "no source changes detected, but " + ch.ManifestNotice
+				} else {
+					text = "no source or recorded-config changes since the last index (environment identity is not compared; run index to verify)"
+				}
+			} else {
+				text = summary
+				if ch.ManifestNotice != "" {
+					text = "note: " + ch.ManifestNotice + "\n" + text
+				}
 			}
 		}
 	default:
@@ -391,17 +399,17 @@ func (s *Server) toolSpecs() []map[string]any {
 		}
 	}
 	out := []map[string]any{
-		spec("search", "Ranked BM25 symbol search. Returns one page of compact refs (one TSV line per hit: label<TAB>name<TAB>file:line<TAB>qualified_name) plus a `#` trailer line with has_more/cursor/generation. Pass a returned qualified_name straight to callers/callees. Default page 500 refs / 32 KiB (bytes prevail); pass the trailer cursor back as `cursor` for the next page; cursors bind to the query and graph generation.",
+		spec("search", "Ranked BM25 symbol search. Returns one page of compact refs (one TSV line per hit: label<TAB>name<TAB>file:line<TAB>qualified_name) plus a `#` trailer line with has_more/cursor/generation. Pass a returned qualified_name straight to callers/callees. Default page 500 refs / 32 KiB (bytes prevail); pass the trailer cursor back as `cursor` for the next page; cursors bind to the query and graph generation. Search covers symbols only; callers/callees report call-coverage limits.",
 			map[string]any{"query": str, "label": str, "limit": num, "cursor": str}, "query"),
-		spec("callers", "Inbound references to a symbol (who uses it). One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer — enumerate every page for a complete answer. Accepts a qualified_name with or without the project prefix.",
+		spec("callers", "Inbound references to a symbol (who uses it). One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer — enumerate every page for a complete answer. Accepts a qualified_name with or without the project prefix. When CALLS coverage is incomplete, a one-line coverage notice is prepended.",
 			map[string]any{"qualified_name": str, "limit": num, "cursor": str}, "qualified_name"),
-		spec("callees", "Outbound references from a symbol (what it uses). One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer.",
+		spec("callees", "Outbound references from a symbol (what it uses). One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer. When the target's language or file is uncovered, a one-line coverage notice is prepended.",
 			map[string]any{"qualified_name": str, "limit": num, "cursor": str}, "qualified_name"),
 		spec("neighbors", "Both inbound and outbound neighbors of a symbol. One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer.",
 			map[string]any{"qualified_name": str, "limit": num, "cursor": str}, "qualified_name"),
 		spec("similar", "Near-clone symbols of this one (SIMILAR_TO edges from MinHash/LSH). Surfaces copy-paste/duplicated logic to refactor. One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer.",
 			map[string]any{"qualified_name": str, "limit": num, "cursor": str}, "qualified_name"),
-		spec("dead_code", "CANDIDATES for unused private functions/methods: zero inbound CALLS, excluding entry points (exported, decorated, main/init, tests). NOT a delete list — a caller the resolver missed or an indirect reference (function value, interface, reflection) makes a live function look dead, so confirm each (e.g. grep the name) before acting. One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer.",
+		spec("dead_code", "CANDIDATES for unused private functions/methods: zero inbound CALLS, excluding entry points (exported, decorated, main/init, tests). NOT a delete list — a caller the resolver missed or an indirect reference (function value, interface, reflection) makes a live function look dead, so confirm each (e.g. grep the name) before acting. One page of TSV refs (see search) plus the `#` has_more/cursor/generation trailer. Definitions in uncovered TS/JS/Go files and all Python definitions are excluded, with a coverage notice when incomplete.",
 			map[string]any{"limit": num, "cursor": str}),
 		spec("get_architecture", "One-shot repo map from the graph: languages, node/edge counts, top packages by symbol count, and hotspots (most complex functions + most-called hubs). Call this FIRST to orient in an unfamiliar repo instead of grepping. `limit` caps each top-N list (default 10).",
 			map[string]any{"limit": num}),

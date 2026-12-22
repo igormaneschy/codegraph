@@ -68,8 +68,9 @@ func driveToolCall(t *testing.T, ready func() (bool, string)) string {
 // stubEngine is a canned QueryEngine for dispatch tests: one ref page plus a
 // configurable similarity notice.
 type stubEngine struct {
-	page   query.RefPage
-	notice string
+	page    query.RefPage
+	notice  string
+	changes index.Changes
 }
 
 func (s stubEngine) SearchPage(q, label string, limit int, cursor string) (query.RefPage, error) {
@@ -99,7 +100,7 @@ func (s stubEngine) SnippetPage(file string, start, end, limit int, cursor strin
 	return query.SnippetPage{}, nil
 }
 func (s stubEngine) DetectChanges() (index.Changes, error) {
-	return index.Changes{}, nil
+	return s.changes, nil
 }
 
 func driveNamedToolCall(t *testing.T, eng QueryEngine, name, args string) string {
