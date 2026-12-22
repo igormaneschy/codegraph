@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	manifestVersion        = 3
+	manifestVersion        = 4
 	graphSchemaVersion     = "nodes-edges-fts5-v1"
 	analysisVersion        = "analysis-v3"
 	discoveryRuleVersion   = "discovery-v3"
@@ -68,6 +68,11 @@ type Manifest struct {
 	// omitted). It survives no-op reuse and restarts via the manifest, so
 	// queries can report incomplete clone coverage without re-running the pass.
 	Similar similar.Coverage `json:"similar"`
+	// Coverage records per-language CALLS analysis coverage (which discovered
+	// files with callable definitions the resolvers did not analyse). It is a
+	// required shape for manifest v4 and survives no-op reuse/restarts, so
+	// queries can warn without re-running resolvers.
+	Coverage CallCoverage `json:"coverage"`
 	// TSInvalidationVersion versions the TypeScript invalidation rule (see
 	// tsdeps.go). It joins the no-op fingerprint: a policy change rebuilds
 	// once instead of certifying reuse under an unversioned lineage.
@@ -86,6 +91,10 @@ func ReadManifest(dbPath string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
+	return decodeAndValidateManifest(dbPath, data)
+}
+
+func decodeAndValidateManifest(dbPath string, data []byte) (Manifest, error) {
 	var manifest Manifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return Manifest{}, fmt.Errorf("decode manifest: %w", err)
@@ -114,6 +123,9 @@ func validateManifest(manifest Manifest) error {
 		return errors.New("manifest is missing analysis identity")
 	}
 	if err := validateResolverInputPlan(manifest.ResolverInputs); err != nil {
+		return err
+	}
+	if err := validateCallCoverage(manifest.Coverage); err != nil {
 		return err
 	}
 	if manifest.GoEnvironment.Version != "" && (manifest.GoEnvironment.Version != "go-env-v1" || !validSHA256(manifest.GoEnvironment.Digest)) {
@@ -183,6 +195,7 @@ func newManifest(root string, inputs []InputFingerprint) Manifest {
 		TSInvalidationVersion: tsInvalidationPolicy,
 		Inputs:                inputs,
 		ResolverInputs:        ResolverInputPlan{Version: resolverInputVersion},
+		Coverage:              CallCoverage{Languages: map[string]LanguageCoverage{}},
 	}
 }
 

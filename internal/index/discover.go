@@ -48,6 +48,13 @@ var langByExt = map[string]Lang{
 	".pyi":  LangPython,
 }
 
+// LangForPath classifies a repository-relative path by the same extension table
+// discovery uses. Exported so query notices do not duplicate the extension list.
+func LangForPath(path string) (Lang, bool) {
+	lang, ok := langByExt[strings.ToLower(filepath.Ext(path))]
+	return lang, ok
+}
+
 // hardcoded ignores, same spirit as upstream (.git, node_modules, build dirs).
 var hardIgnoreDir = map[string]bool{
 	".git": true, "node_modules": true, "dist": true, "build": true,

@@ -38,8 +38,10 @@ For each question "**who calls `X`?**" we compare three strategies:
 - The graph side meters the **exact paged wire format the tools return** — TSV
   refs plus the `# has_more/cursor/generation` trailer, **every real page**
   walked (one metered round-trip per page). No measurement trick: the product
-  emits what the benchmark counts. (Since P2 the old fixed 200-ref cap is gone;
-  see `docs/EFFICIENCY_RESULTS.md`.)
+  emits what the benchmark counts. Prepended coverage/trust notices are not
+  counted: the benchmark meters only `page.WireText()` (refs plus the `#`
+  trailer). (Since P2 the old fixed 200-ref cap is gone; see
+  `docs/EFFICIENCY_RESULTS.md`.)
 - **Questions** = the top 15 *call hubs* (symbols with the most inbound `CALLS`
   edges). Deterministic, and the hardest case for grep: a real caller set it has
   to reconstruct by hand.

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Lordymine/codegraph/internal/graph"
 	"github.com/Lordymine/codegraph/internal/securefile"
 )
 
@@ -52,7 +51,7 @@ func TestGoFlagsWrapperMutationNeverReusesGoCallsAndMatchesRebuild(t *testing.T)
 	original := goCallEdges
 	invocations := 0
 	t.Cleanup(func() { goCallEdges = original })
-	goCallEdges = func(ctx context.Context, project, root string, known func(string) bool, env []string) ([]graph.Edge, error) {
+	goCallEdges = func(ctx context.Context, project, root string, known func(string) bool, env []string) (goCallResolution, error) {
 		invocations++
 		return original(ctx, project, root, known, env)
 	}

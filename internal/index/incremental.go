@@ -21,7 +21,10 @@ type Changes struct {
 	// on disk. Editing one changes what the index would build even when no source
 	// file moved. Environment identity (GOFLAGS, toolchain) is not re-observed here.
 	ConfigChanged []string
-	files         []SourceFile
+	// ManifestNotice explains an incompatible/missing manifest so a change
+	// report never presents a bare "no changes" as trustworthy.
+	ManifestNotice string
+	files          []SourceFile
 }
 
 // These markers live in the same map as ordinary resolver scopes but cannot be
@@ -88,7 +91,28 @@ func DetectChanges(store *graph.Store, project, root string) (Changes, error) {
 	if err != nil {
 		return Changes{}, err
 	}
-	return detectChangesCanonical(store, project, root)
+	ch, err := detectChangesCanonical(store, project, root)
+	if err != nil {
+		return ch, err
+	}
+	ch.ManifestNotice = CheckManifestCompatibility(store.DBPath()).Notice
+	return ch, nil
+}
+
+// DetectChangesWithCompatibility is DetectChanges using an already-captured
+// compatibility verdict (the query engine's served snapshot) instead of a
+// redundant disk manifest read.
+func DetectChangesWithCompatibility(store *graph.Store, project, root string, compat ManifestCompatibility) (Changes, error) {
+	root, err := ValidateRepositoryRoot(root)
+	if err != nil {
+		return Changes{}, err
+	}
+	ch, err := detectChangesCanonical(store, project, root)
+	if err != nil {
+		return ch, err
+	}
+	ch.ManifestNotice = compat.Notice
+	return ch, nil
 }
 
 func detectChangesCanonical(store *graph.Store, project, root string) (Changes, error) {

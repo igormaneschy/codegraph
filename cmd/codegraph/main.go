@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Lordymine/codegraph/internal/bench"
+	"github.com/Lordymine/codegraph/internal/buildinfo"
 	"github.com/Lordymine/codegraph/internal/graph"
 	"github.com/Lordymine/codegraph/internal/index"
 	"github.com/Lordymine/codegraph/internal/install"
@@ -101,40 +102,31 @@ func cmdVersion() {
 		exe = resolved
 	}
 	fmt.Printf("codegraph\n  path:    %s\n", exe)
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
+	info := buildinfo.Read()
+	if !info.Available {
 		fmt.Println("  build:   unknown")
+		if warning := executablePathMismatchWarning(); warning != "" {
+			fmt.Println(warning)
+		}
 		return
 	}
-	fmt.Printf("  module:  %s\n", info.Main.Path)
+	fmt.Printf("  module:  %s\n", info.Module)
 	fmt.Printf("  go:      %s\n", info.GoVersion)
-	var rev, t string
-	modified := false
-	for _, s := range info.Settings {
-		switch s.Key {
-		case "vcs.revision":
-			rev = s.Value
-		case "vcs.time":
-			t = s.Value
-		case "vcs.modified":
-			modified = s.Value == "true"
+	if info.Revision != "" {
+		line := "  vcs:     " + info.Revision
+		if info.Time != "" {
+			line += " (" + info.Time + ")"
 		}
-	}
-	if rev != "" {
-		if len(rev) > 12 {
-			rev = rev[:12]
-		}
-		line := "  vcs:     " + rev
-		if t != "" {
-			line += " (" + t + ")"
-		}
-		if modified {
+		if info.Modified {
 			line += " dirty"
 		}
 		fmt.Println(line)
 	}
 	// Capability fingerprint: language/resolver features this fork ships.
 	fmt.Println("  features: ruby-static-calls, rails-routes, go-vta, scip-typescript, python-structure")
+	if warning := executablePathMismatchWarning(); warning != "" {
+		fmt.Println(warning)
+	}
 }
 
 func storePath(repoRoot string) (string, error) {
@@ -297,6 +289,9 @@ func cmdIndex(root string) error {
 		if res.Status == index.StatusDegraded {
 			fmt.Printf("  resolver failed: %s\n", res.Resolver.Summary())
 		}
+		for _, line := range res.Coverage.StatusLines() {
+			fmt.Println(line)
+		}
 		return nil
 	}
 	fmt.Printf("indexed %s\n  files=%d nodes=%d edges=%d (dropped %d unresolved)\n",
@@ -310,6 +305,9 @@ func cmdIndex(root string) error {
 		if res.ScipPeakRSS > 0 {
 			line += fmt.Sprintf(", peak RSS %d MB", res.ScipPeakRSS/(1024*1024))
 		}
+		fmt.Println(line)
+	}
+	for _, line := range res.Coverage.StatusLines() {
 		fmt.Println(line)
 	}
 	return nil
@@ -331,8 +329,15 @@ func cmdChanges(root string) (retErr error) {
 		return err
 	}
 	if !ch.Any() {
-		fmt.Println("no changes since last index")
+		if ch.ManifestNotice != "" {
+			fmt.Println("no source changes detected, but " + ch.ManifestNotice)
+		} else {
+			fmt.Println("no changes since last index")
+		}
 		return nil
+	}
+	if ch.ManifestNotice != "" {
+		fmt.Println("note: " + ch.ManifestNotice)
 	}
 	fmt.Print(ch.Summary())
 	return nil
@@ -354,10 +359,15 @@ func cmdStats(root string) (retErr error) {
 		return err
 	}
 	fmt.Printf("project=%s nodes=%d edges=%d\n", project, n, e)
-	if manifest, manifestErr := index.ReadManifest(st.DBPath()); manifestErr == nil {
-		fmt.Printf("status=%s\n", manifest.Status)
-	} else {
-		fmt.Printf("status=unknown (manifest unavailable: %v)\n", manifestErr)
+	manifest, compat := index.InspectManifest(st.DBPath())
+	if compat.Status != index.ManifestCompatOK {
+		fmt.Println("status=unknown")
+		fmt.Println("manifest: " + compat.Notice)
+		return nil
+	}
+	fmt.Printf("status=%s\n", manifest.Status)
+	for _, line := range manifest.Coverage.StatusLines() {
+		fmt.Println(line)
 	}
 	return nil
 }
@@ -375,6 +385,9 @@ func cmdInstall() error {
 		bin = resolved
 	}
 	fmt.Printf("registering MCP server binary: %s\n", bin)
+	if warning := executablePathMismatchWarning(); warning != "" {
+		fmt.Println(warning)
+	}
 	outs := install.Run(install.Agents(), bin)
 	if len(outs) == 0 {
 		fmt.Println("No supported agent detected on PATH (looked for: claude, codex, opencode, grok).")
@@ -773,7 +786,11 @@ func cmdCLI(args []string) (retErr error) {
 		if err != nil {
 			return "", err
 		}
-		return p.WireText(), nil
+		out := p.WireText()
+		if p.Notice != "" {
+			out = p.Notice + "\n\n" + out
+		}
+		return out, nil
 	}
 	switch tool {
 	case "search":
@@ -785,14 +802,7 @@ func cmdCLI(args []string) (retErr error) {
 	case "neighbors":
 		out, err = refText(eng.NeighborsPage(a.QualifiedName, a.Limit, a.Cursor))
 	case "similar":
-		var page query.RefPage
-		page, err = eng.SimilarPage(a.QualifiedName, a.Limit, a.Cursor)
-		if err == nil {
-			out = page.WireText()
-			if page.Notice != "" {
-				out = page.Notice + "\n\n" + out
-			}
-		}
+		out, err = refText(eng.SimilarPage(a.QualifiedName, a.Limit, a.Cursor))
 	case "dead_code":
 		out, err = refText(eng.DeadCodePage(a.Limit, a.Cursor))
 	case "get_architecture":

@@ -20,7 +20,13 @@ type pipelineInput struct {
 	repositoryScanned bool
 	reuseFrom         *graph.Store // pre-reindex DB; CALLS streamed via insertReusedCallEdgesContext
 	manifest          Manifest
-	existingGraph     bool
+	// previousCoverage is the persisted coverage of the same healthy analysis
+	// identity, used only to carry forward scopes the incremental pass reused.
+	previousCoverage *CallCoverage
+	// servedCoverage is the coverage of the graph currently on disk (which stays
+	// served if this rebuild fails with ResolverFailure).
+	servedCoverage *CallCoverage
+	existingGraph  bool
 	// graphFreshnessMiss means the old graph could not be trusted as a CALLS
 	// snapshot. The production caller must build without reuseFrom, while the
 	// live path remains untouched until the new build commits.
@@ -181,7 +187,7 @@ func prepareIndexingAtRoot(ctx context.Context, store *graph.Store, repository r
 		return pipelineInput{}, &Result{
 			Project: project, Files: len(files), Nodes: n, EdgesKept: e,
 			Reused: true, Status: storedManifest.Status, Resolver: storedManifest.Resolver,
-			Similar: storedManifest.Similar,
+			Similar: storedManifest.Similar, Coverage: storedManifest.Coverage,
 		}, nil
 	}
 
@@ -213,11 +219,24 @@ func prepareIndexingAtRoot(ctx context.Context, store *graph.Store, repository r
 		// snapshot while the structural Ruby analysis is rebuilt.
 		changed["ruby"] = true
 	}
+	var previousCoverage *CallCoverage
+	if manifestFresh {
+		cov := storedManifest.Coverage
+		previousCoverage = &cov
+	}
+	var servedCoverage *CallCoverage
+	if existingGraph {
+		if served, readErr := ReadManifest(store.DBPath()); readErr == nil {
+			cov := served.Coverage
+			servedCoverage = &cov
+		}
+	}
 	return pipelineInput{
 		project: project, repository: repository, changed: changed, files: files,
 		tsdirs:            tsdirs,
 		repositoryScanned: true,
-		manifest:          currentManifest, existingGraph: existingGraph,
+		manifest:          currentManifest, previousCoverage: previousCoverage,
+		servedCoverage: servedCoverage, existingGraph: existingGraph,
 		graphFreshnessMiss: graphFreshnessMiss || !manifestFresh || !rubyAnalysisCurrent,
 	}, nil, nil
 }

@@ -207,7 +207,7 @@ would need a separate identity proof, not a performance shortcut.
 ### Freshness & integrity (sidecar manifest)
 
 The graph tables are unchanged; freshness is a sidecar contract. A valid run commits
-`dbPath+.manifest.json` (manifest v3, schema `nodes-edges-fts5-v1`) next to the graph,
+`dbPath+.manifest.json` (manifest v4, schema `nodes-edges-fts5-v1`) next to the graph,
 recording: analysis identity (schema/analysis/discovery/resolver versions), the
 canonical root, a **fingerprint of admitted graph-affecting sidecar inputs** (path +
 sha256, sorted) — configuration, dependency, topology, and ignore files; source
@@ -225,6 +225,57 @@ through repository-local `node_modules` only, never outside the repository),
 `lerna.json`, `rush.json`, `workspace.json`), and the ignore rules themselves
 (`.gitignore`, `.cbmignore`) — a topology change can alter resolver scopes without
 touching a single source file.
+
+### Call coverage & trust notices (manifest v4)
+
+CALLS analysis is resolver-dependent and may legitimately cover only part of the
+source tree. The manifest's required `coverage` shape records per language
+(`go`, `ts`, `tsx`, `js`, `ruby`, `python`) a status (`complete` |
+`partial` | `none`), the resolver, the authoritative count of discovered files
+with at least one `Function`/`Method` node, and the complete strictly sorted
+list of repository-relative uncovered files (display surfaces bound only the
+sample they print; the persisted list is authoritative so `dead_code` never
+silently treats a file beyond a bound as covered). Policy lives in
+`internal/index/coverage.go`; `internal/scip` only reports document paths and
+`internal/gocalls` only reports the files its single `packages.Load` compiled
+(`GoFiles` union `CompiledGoFiles`, so original cgo sources and test variants
+are not falsely uncovered, and paths compare across symlinked/snapshot roots).
+
+Invariants:
+- TS/JS files count as uncovered when they have callable definitions and no SCIP
+  document from any scope (including files with no scope; no `tsconfig.json` or
+  jsconfig-only means no resolver, status `none`). A file without callable
+  definitions never counts.
+- Go uncovered files are callable files the loader did not compile (nested
+  modules, build-tag/GOOS exclusion); without `go.mod`/`go.work` the status is
+  `none`.
+- Ruby is always `partial` (static `::Const.method` subset). Python is always
+  `none` (structural only, all callable Python files listed uncovered).
+- Coverage is computed from the graph actually served: a degraded first graph
+  deletes every CALLS edge before publication and therefore records every
+  callable TS/JS/Go/Ruby file uncovered and marks `calls_discarded` so
+  status/query/architecture notices say CALLS were discarded in a degraded graph
+  for every language; a preserved old graph after `ResolverFailure` keeps its
+  own manifest coverage; certified no-ops preserve coverage; reused incremental
+  scopes carry their prior verdict forward so an incremental rebuild matches a
+  fresh rebuild.
+- A fully covered repo adds no extra query text. `callers`/`callees`/
+  `neighbors`/`similar` return an actionable error (distinct from a real empty
+  page) for a target absent from the graph and prepend one coverage line when
+  the target file/language is uncovered/partial/none or same-language uncovered
+  files can hide callers. `dead_code` excludes definitions in uncovered TS/JS/Go files
+  and all Python definitions and warns about uncovered callers and Ruby's
+  static subset. `get_architecture` prints one short coverage line when
+  incomplete.
+
+Outdated graph/binary trust: `CheckManifestCompatibility` classifies a sidecar
+as `ok`/`older`/`newer`/`different`/`missing`/`unreadable`/`invalid`
+without claiming age for differing analysis identities; status, stats, changes
+and `detect_changes` include the actionable notice (a missing/unreadable/
+unsupported manifest never yields a bare "no changes"). `internal/buildinfo`
+shares the `codegraph version` identity with MCP `serverInfo.version` and
+status; `version`/`install` warn when PATH resolves `codegraph` to a
+different file (symlinks to the same file are recognized).
 
 The `resolver-inputs-v5` plan additionally records admitted Go auxiliary files
 (C/headers/assembly and related compiler inputs) and repository-local
@@ -555,6 +606,10 @@ Relationship rows come back in stable
 self-edges and cross-type duplicates.
 `dead_code` cursors additionally retain the next raw candidate offset, avoiding
 a full rescan of prior filtered pages; old cursors without that field still work.
+`dead_code` also skips definitions in uncovered TS/JS/Go files and Python while
+preserving raw-position cursor semantics, and prepends a coverage notice when
+incomplete. Caller/callee/neighbor pages prepend their one-line coverage notice
+from the manifest captured at open/reopen, never from a later disk read.
 
 ## MCP refresh protocol (P1 — per-operation locks + generation revalidation)
 
@@ -595,10 +650,10 @@ carry the failure/resolver context, never silent staleness), `failed` (round
 failed and no queryable graph), `unavailable` (no graph ever committed).
 Generation = the manifest's `graph_content_digest` (short 12 chars); it changes
 iff the logical graph changes, so two cooperating sessions converge if and only
-if they report the same generation. A round captures the generation, status, and
-similarity coverage from the engine **at reopen** (under the same shared lock that
-pins the commit), and `publish` reports that captured snapshot — never a later
-disk manifest. If an external writer commits a newer generation between reopen
+if they report the same generation. A round captures the generation, status,
+similarity coverage, call coverage and manifest compatibility from the engine
+**at reopen** (under the same shared lock that pins the commit), and `publish`
+reports that captured snapshot — never a later disk manifest. If an external writer commits a newer generation between reopen
 and publish, the session keeps reporting the graph it actually serves and status
 surfaces the divergence as `lag`, so `status` and page trailers can never
 disagree. Cursor/continuation binding to generations
@@ -618,7 +673,12 @@ plus `refresh` and `status` (P1, wired by the host command). `detect_changes`
 reports source changes plus recorded sidecar-input (config) changes as `config`
 lines, so a tsconfig/go.mod/ignore edit is not mistaken for a fresh index;
 environment identity (GOFLAGS, toolchain) is explicitly out of that comparison.
-A `snippet` cursor also carries the file digest described above.
+Manifest incompatibility/missing manifests are reported with the reindex action
+instead of a bare no-changes line. `initialize` reports the real build identity
+(`internal/buildinfo`, shared with `codegraph version`) in
+`serverInfo.version`, and status includes that identity plus any manifest
+compatibility notice. A `snippet` cursor also carries the file digest described
+above.
 
 The transport is strict JSON-RPC: a malformed line is answered with a -32700
 parse error (null id) and the loop continues, a request without an `id` is a
@@ -647,9 +707,10 @@ config-file merge — and prints a manual snippet for the rest.
 ```
 codegraph index   <path>               atomic build (RunAtomic; no-op only when the
                                        strict manifest+integrity gate certifies freshness)
-codegraph stats   <path>               node/edge counts
-codegraph changes <path>               files changed since the last index
+codegraph stats   <path>               node/edge counts, status, call coverage
+codegraph changes <path>               files changed since the last index (+ manifest notice)
 codegraph install                      register the MCP server into detected agents
+codegraph version                      binary path/build identity + PATH-mismatch warning
 codegraph mcp     <path>               serve MCP over stdio (auto-indexes in background)
 codegraph cli     <tool> <path> <json> run one query tool (no MCP)
 ```
@@ -688,12 +749,13 @@ from the Node-independent default Go suite.
 ```
 cmd/codegraph/        CLI entrypoint + subcommands (index/stats/mcp/bench/quality/cli)
 internal/graph/       model.go (Node/Edge/labels/edge-types) + store.go (SQLite)
-internal/index/       discover.go, path.go, manifest.go, resolver.go, lock.go (+ platform files), atomic_helpers.go, definitions.go + treesitter.go + complexity.go + routes.go + python.go, imports.go, calls.go, ruby_calls.go, similar.go, incremental.go, prepare.go, pipeline.go, tsdeps.go
+internal/index/       discover.go, path.go, manifest.go, manifest_compat.go, coverage.go, resolver.go, lock.go (+ platform files), atomic_helpers.go, definitions.go + treesitter.go + complexity.go + routes.go + python.go, imports.go, calls.go, ruby_calls.go, similar.go, incremental.go, prepare.go, pipeline.go, tsdeps.go
+internal/buildinfo/   shared build identity (version command, MCP serverInfo/status)
 internal/memory/      auto-tuned indexing RAM budget + Gate() between phases
 internal/scip/        scip-typescript runner + SCIP→CALLS attribution (TS/JS, M2)
 internal/gocalls/     go/packages + VTA call graph → CALLS (Go, M2; cha.go = generics-safe)
 internal/similar/     MinHash signature + LSH banding → SIMILAR_TO near-clone edges (M4)
-internal/query/       query.go (Engine → compact Refs)
+internal/query/       query.go (Engine → compact Refs), notices.go (coverage/trust notices)
 internal/mcp/         server.go (stdio JSON-RPC + auto-index readiness gate)
 internal/install/     register the MCP server into detected agents (M5)
 internal/bench/       token/tool-call/speed + production matrix worker

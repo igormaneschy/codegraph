@@ -1128,6 +1128,45 @@ func (s *Store) countBy(q, project string) (map[string]int, error) {
 	return out, rows.Err()
 }
 
+// FilesWithCallableDefinitions returns the sorted repository-relative files
+// that contain at least one Function or Method node. Used by call coverage so a
+// file with no callable definitions never counts as uncovered.
+func (s *Store) FilesWithCallableDefinitions(project string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT file_path FROM nodes WHERE project=? AND label IN ('Function','Method') ORDER BY file_path ASC`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		out = append(out, path)
+	}
+	return out, rows.Err()
+}
+
+// NodeByQualifiedName returns one node by exact qualified name. found=false
+// (with nil error) distinguishes an unknown target from a known node with an
+// empty relationship set.
+func (s *Store) NodeByQualifiedName(project, qn string) (Node, bool, error) {
+	row := s.db.QueryRow(`SELECT `+nodeCols+` FROM nodes WHERE project=? AND qualified_name=?`, project, qn)
+	var n Node
+	var props string
+	if err := row.Scan(&n.ID, &n.Project, &n.Label, &n.Name, &n.QualifiedName, &n.FilePath, &n.StartLine, &n.EndLine, &props); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Node{}, false, nil
+		}
+		return Node{}, false, err
+	}
+	if props != "" {
+		_ = json.Unmarshal([]byte(props), &n.Props)
+	}
+	return n, true, nil
+}
+
 // ForEachDeadCodeCandidate streams Function/Method nodes that no in-graph
 // CALLS edge points at, in (file_path, start_line, qualified_name) order,
 // starting at absolute candidate position offset. The visitor's error stops the

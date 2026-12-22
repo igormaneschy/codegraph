@@ -76,11 +76,12 @@ func StripProjectPrefix(qn string) string {
 
 // Engine wraps a store + repo root for a single project.
 type Engine struct {
-	store       *graph.Store
-	project     string
-	repoRoot    string
-	manifest    index.Manifest
-	manifestErr error
+	store          *graph.Store
+	project        string
+	repoRoot       string
+	manifest       index.Manifest
+	manifestErr    error
+	manifestCompat index.ManifestCompatibility
 
 	// Architecture is an aggregate over an immutable graph; cache it per served
 	// generation and clamped top-N so repeated orientation calls do not redo the
@@ -103,9 +104,20 @@ func NewEngine(store *graph.Store, project, repoRoot string) *Engine {
 
 func (e *Engine) loadManifest() {
 	e.manifest, e.manifestErr = index.ReadManifest(e.store.DBPath())
+	if e.manifestErr == nil {
+		e.manifestCompat = index.ManifestCompatibilityFor(e.manifest)
+	} else {
+		e.manifestCompat = index.CheckManifestCompatibility(e.store.DBPath())
+	}
 	e.archMu.Lock()
 	e.archSeq++ // invalidate the architecture cache on every open/reopen
 	e.archMu.Unlock()
+}
+
+// ManifestCompatibility returns the compatibility verdict captured with the
+// served manifest snapshot (never a later disk read).
+func (e *Engine) ManifestCompatibility() index.ManifestCompatibility {
+	return e.manifestCompat
 }
 
 // Manifest returns the manifest snapshot the engine captured when it opened or
@@ -230,7 +242,7 @@ func stripGoPointerReceiver(qn string) string {
 // moved. The comparison uses the manifest captured with the served engine, never a
 // fresh disk read another writer may have replaced.
 func (e *Engine) DetectChanges() (index.Changes, error) {
-	ch, err := index.DetectChanges(e.store, e.project, e.repoRoot)
+	ch, err := index.DetectChangesWithCompatibility(e.store, e.project, e.repoRoot, e.manifestCompat)
 	if err != nil {
 		return ch, err
 	}

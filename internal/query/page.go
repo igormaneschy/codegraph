@@ -23,7 +23,7 @@ type RefPage struct {
 	HasMore    bool
 	Cursor     string // "-" when !HasMore
 	Generation string // short manifest digest ("none" when unmanifested)
-	Notice     string // similarity coverage for this page's served generation
+	Notice     string // coverage/trust notice for this page's served generation
 }
 
 // WireText renders the product wire format: compact TSV refs plus the trailer.
@@ -214,10 +214,11 @@ func (e *Engine) SearchPage(q, label string, limit int, cursor string) (RefPage,
 
 // neighborsPage runs one CALLS/IMPORTS/SIMILAR_TO page over the normalized qn.
 // The page is keyset-ordered by the neighbor's qualified_name, so deep pages do
-// not pay an OFFSET rescan.
+// not pay an OFFSET rescan. A target absent from the graph is an actionable
+// error distinct from a known symbol with an empty relationship set.
 func (e *Engine) neighborsPage(tool, qn, dir, edgeType string, limit int, cursor string) (RefPage, error) {
 	nqn := e.normalizeQN(qn)
-	return e.keysetRefPage(tool, nqn, dir, edgeType, limit, cursor,
+	page, err := e.keysetRefPage(tool, nqn, dir, edgeType, limit, cursor,
 		func(lim int, after string) ([]Ref, error) {
 			ns, err := e.store.NeighborRefsAfter(e.project, nqn, dir, edgeType, after, lim)
 			if err != nil {
@@ -229,6 +230,20 @@ func (e *Engine) neighborsPage(tool, qn, dir, edgeType string, limit int, cursor
 			}
 			return refs, nil
 		})
+	if err != nil {
+		return page, err
+	}
+	node, found, err := e.store.NodeByQualifiedName(e.project, nqn)
+	if err != nil {
+		return RefPage{}, err
+	}
+	if !found {
+		return RefPage{}, fmt.Errorf("target %q is not in the graph: use search with the exact qualified_name to find the symbol (callers/callees/neighbors return an empty page only for a known target)", qn)
+	}
+	if tool != "similar" {
+		page.Notice = e.neighborNotice(tool, node)
+	}
+	return page, nil
 }
 
 // CallersPage: who calls this symbol, paged. Accepts a qualified_name with or
@@ -304,6 +319,8 @@ func (e *Engine) DeadCodePage(limit int, cursor string) (RefPage, error) {
 	if err != nil {
 		return out, err
 	}
+	var excludedFiles map[string]bool
+	out.Notice, excludedFiles = e.deadCodeCoverage()
 	gen := e.generation()
 	out.Generation = gen
 	fp := refFingerprint("dead_code", "", "", "", pageSize)
@@ -338,6 +355,9 @@ func (e *Engine) DeadCodePage(limit int, cursor string) (RefPage, error) {
 		position := rawPosition
 		rawPosition++
 		if isEntryPoint(n) {
+			return nil
+		}
+		if excludedFiles[n.FilePath] {
 			return nil
 		}
 		if skipped < offset {

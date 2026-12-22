@@ -162,32 +162,32 @@ func TestSecurity_GoResolverUsesPrivateStableSnapshot(t *testing.T) {
 		_ = os.Remove(originalPath)
 		_ = os.WriteFile(originalPath, original, 0o600)
 	})
-	goCallEdges = func(_ context.Context, _ string, stagedRoot string, _ func(string) bool, _ []string) ([]graph.Edge, error) {
+	goCallEdges = func(_ context.Context, _ string, stagedRoot string, _ func(string) bool, _ []string) (goCallResolution, error) {
 		resolverRoot = stagedRoot
 		staged, readErr := securefile.ReadFile(filepath.Join(stagedRoot, "main.go"))
 		if readErr != nil {
-			return nil, readErr
+			return goCallResolution{}, readErr
 		}
 		if string(staged) != string(original) {
-			return nil, errors.New("Go resolver snapshot contained unexpected source")
+			return goCallResolution{}, errors.New("Go resolver snapshot contained unexpected source")
 		}
 		if err := os.Remove(originalPath); err != nil {
-			return nil, err
+			return goCallResolution{}, err
 		}
 		if err := os.Symlink(outside, originalPath); err != nil {
-			return nil, err
+			return goCallResolution{}, err
 		}
 		staged, readErr = securefile.ReadFile(filepath.Join(stagedRoot, "main.go"))
 		if readErr != nil {
-			return nil, readErr
+			return goCallResolution{}, readErr
 		}
 		if string(staged) != string(original) {
-			return nil, errors.New("Go resolver snapshot changed after source replacement")
+			return goCallResolution{}, errors.New("Go resolver snapshot changed after source replacement")
 		}
-		return nil, nil
+		return goCallResolution{}, nil
 	}
 
-	_, status, err := resolveGoCalls(context.Background(), "project", root, []SourceFile{{
+	_, _, status, err := resolveGoCalls(context.Background(), "project", root, []SourceFile{{
 		AbsPath: originalPath, RelPath: "main.go", Lang: LangGo,
 	}}, scip.BuildEnclosingFromSpans(nil), map[string]bool{"go": true})
 	if err != nil {
@@ -323,11 +323,11 @@ func TestSecurity_GoResolverCleanupFailureIsObservable(t *testing.T) {
 	writeSecurityFile(t, root, "main.go", "package main\nfunc stable() {}\n")
 	oldResolver := goCallEdges
 	t.Cleanup(func() { goCallEdges = oldResolver })
-	goCallEdges = func(_ context.Context, _ string, stagedRoot string, _ func(string) bool, _ []string) ([]graph.Edge, error) {
+	goCallEdges = func(_ context.Context, _ string, stagedRoot string, _ func(string) bool, _ []string) (goCallResolution, error) {
 		replacePrivateResolverDirectoryForTest(t, stagedRoot)
-		return nil, nil
+		return goCallResolution{}, nil
 	}
-	_, _, err := resolveGoCalls(context.Background(), "project", root, []SourceFile{{
+	_, _, _, err := resolveGoCalls(context.Background(), "project", root, []SourceFile{{
 		AbsPath: filepath.Join(root, "main.go"), RelPath: "main.go", Lang: LangGo,
 	}}, scip.BuildEnclosingFromSpans(nil), map[string]bool{"go": true})
 	if err == nil || !errors.Is(err, securefile.ErrUnsafePath) {

@@ -26,6 +26,7 @@ type Result struct {
 	Status        IndexStatus
 	Resolver      ResolverReport
 	Similar       similar.Coverage // SIMILAR_TO pass coverage (never a CALLS verdict)
+	Coverage      CallCoverage     // per-language CALLS analysis coverage
 	ScipScopes    int
 	ScipPeakRSS   uint64
 	ScipHeapCapMB int
@@ -240,6 +241,7 @@ func runAtomicContext(ctx context.Context, dbPath, root string, strictFreshness 
 	resManifest.Status = res.Status
 	resManifest.Resolver = res.Resolver
 	resManifest.Similar = res.Similar
+	resManifest.Coverage = res.Coverage
 	resManifest.GraphContentDigest, err = store.LogicalGraphDigest(in.project)
 	if err != nil {
 		return res, fmt.Errorf("digest built index: %w", err)
@@ -558,7 +560,7 @@ func runPipelineContext(ctx context.Context, store *graph.Store, in pipelineInpu
 	memory.Gate()
 	clock.next("go-calls")
 
-	goEdges, goScope, err := resolveGoCallsAtRoot(ctx, in.project, resolverRoot, verifyResolverRoot, files, enc, changed, handoff.goEnvironment)
+	goEdges, goLoaded, goScope, err := resolveGoCallsAtRoot(ctx, in.project, resolverRoot, verifyResolverRoot, files, enc, changed, handoff.goEnvironment)
 	if err != nil {
 		return Result{}, fmt.Errorf("go calls: %w", err)
 	}
@@ -600,6 +602,17 @@ func runPipelineContext(ctx context.Context, store *graph.Store, in pipelineInpu
 	resolverEdgesKept += k
 	clock.next("memory-release")
 	memory.Gate()
+	clock.next("coverage")
+
+	callableFiles, err := store.FilesWithCallableDefinitions(in.project)
+	if err != nil {
+		return Result{}, fmt.Errorf("list callable definitions for coverage: %w", err)
+	}
+	coverage := computeCallCoverage(coverageInput{
+		files: files, callableFiles: callableFiles, tsdirs: tsdirs, changed: changed,
+		scipDocs: scipRep.Documents, goScope: goScope, goLoaded: goLoaded,
+		previous: in.previousCoverage,
+	})
 	clock.next("resolver-report")
 
 	if err := resolverReport.ValidateExpected(expectedScopes); err != nil {
@@ -609,19 +622,33 @@ func runPipelineContext(ctx context.Context, store *graph.Store, in pipelineInpu
 		failedResult := Result{
 			Project: in.project, Files: len(files), Nodes: nodeCount,
 			EdgesKept: edgesKept, EdgesDropped: edgesDropped,
-			Status: StatusStale, Resolver: resolverReport,
+			Status: StatusStale, Resolver: resolverReport, Coverage: coverage,
 			ScipScopes: scipRep.ScopesRun, ScipPeakRSS: scipRep.PeakRSS, ScipHeapCapMB: scipRep.HeapCapMB,
 		}
 		if in.existingGraph {
+			// The previous graph remains served unchanged; its own manifest
+			// coverage describes what queries will actually see.
+			if in.servedCoverage != nil {
+				failedResult.Coverage = *in.servedCoverage
+			} else {
+				failedResult.Coverage = CallCoverage{Languages: map[string]LanguageCoverage{}}
+			}
 			return failedResult, &ResolverFailure{Report: resolverReport}
 		}
 		// A first index may commit structural data, but never a partial CALLS
 		// set. Successful resolver edges from this attempt are removed as one
-		// class, leaving a graph whose degraded status is explicit.
+		// class, leaving a graph whose degraded status is explicit. Coverage
+		// must describe that served graph: with all CALLS discarded, no
+		// TS/JS/Go/Ruby file may look covered.
 		if err := store.DeleteEdgesByType(in.project, graph.EdgeCalls); err != nil {
 			return failedResult, fmt.Errorf("discard partial resolver edges: %w", err)
 		}
 		edgesKept -= resolverEdgesKept
+		coverage = computeCallCoverage(coverageInput{
+			files: files, callableFiles: callableFiles, tsdirs: tsdirs, changed: changed,
+			scipDocs: nil, goScope: goScope, goLoaded: nil,
+			previous: in.previousCoverage, callsDiscarded: true,
+		})
 	}
 
 	clock.next("call-reuse")
@@ -689,7 +716,7 @@ func runPipelineContext(ctx context.Context, store *graph.Store, in pipelineInpu
 	return Result{
 		Project: in.project, Files: len(files), Nodes: nodeCount,
 		EdgesKept: edgesKept, EdgesDropped: edgesDropped,
-		Status: status, Resolver: resolverReport, Similar: similarCoverage,
+		Status: status, Resolver: resolverReport, Similar: similarCoverage, Coverage: coverage,
 		ScipScopes: scipRep.ScopesRun, ScipPeakRSS: scipRep.PeakRSS, ScipHeapCapMB: scipRep.HeapCapMB,
 	}, nil
 }
