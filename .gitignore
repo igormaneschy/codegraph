@@ -14,6 +14,12 @@
 /agent-tools/
 /mcps/
 
+# local agent / MCP config (kept on disk, not committed)
+/.ai-memory.toml
+/.agents/
+/.opencode/
+/AGENTS.md.bak-*
+
 # local graph stores / scratch
 *.db
 *.db-wal
